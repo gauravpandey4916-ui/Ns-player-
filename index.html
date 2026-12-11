@@ -1,0 +1,1526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Stream Player — Multi-DRM & Network Stream</title>
+
+  <!-- Inter Font -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+          },
+          colors: {
+            indigoBtn: '#4F46E5',
+            indigoHover: '#4338CA',
+            pageBg: '#F8F9FB',
+            fieldBorder: '#EBECEF',
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Playback Engines: Shaka Player (DASH/HLS/Multi-DRM), HLS.js, mpegts.js -->
+  <script src="https://cdn.jsdelivr.net/npm/shaka-player@4.11.2/dist/shaka-player.compiled.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js"></script>
+
+  <style>
+    * {
+      -webkit-tap-highlight-color: transparent;
+      box-sizing: border-box;
+    }
+
+    body {
+      background-color: #F8F9FB;
+      color: #111827;
+      margin: 0;
+      padding: 0;
+      overscroll-behavior: none;
+    }
+
+    /* GPU-only opacity fade for zero video frame drops */
+    .hud-layer {
+      opacity: 1;
+      transition: opacity 0.22s linear;
+      will-change: opacity;
+    }
+    .hud-hidden {
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+
+    /* Custom native range scrubber matching screenshot 1000124788 */
+    input[type="range"].scrubber {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 20px;
+      background: transparent;
+      cursor: pointer;
+      margin: 0;
+    }
+    input[type="range"].scrubber::-webkit-slider-runnable-track {
+      height: 3.5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.35);
+    }
+    input[type="range"].scrubber::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      margin-top: -4.75px;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+    }
+
+    /* Video fit modes */
+    .fit-contain { object-fit: contain; }
+    .fit-fill { object-fit: fill; }
+    .fit-cover { object-fit: cover; }
+
+    /* Remove default select arrow so custom chevron aligns cleanly */
+    select.clean-select {
+      -webkit-appearance: none;
+      -moz-appearance: none;
+      appearance: none;
+    }
+  </style>
+</head>
+<body class="font-sans antialiased min-h-screen flex flex-col">
+
+  <!-- Lightweight Toast Notification -->
+  <div id="toast" class="fixed top-4 left-1/2 -translate-x-1/2 z-[100] px-4 py-2 rounded-full bg-gray-900 text-white text-xs font-medium shadow-lg opacity-0 pointer-events-none transition-opacity duration-200"></div>
+
+  <!-- ===================================================================== -->
+  <!-- SCREEN 1: STREAM CONFIGURATION VIEW (MATCHING 1000124786.JPG)         -->
+  <!-- ===================================================================== -->
+  <div id="stream-setup-view" class="flex-1 flex flex-col max-w-lg w-full mx-auto px-5 pt-6 pb-24">
+
+    <!-- Top Header: "Stream" + Star & History Circular Buttons -->
+    <header class="flex items-center justify-between mb-6">
+      <h1 class="text-[28px] font-bold tracking-tight text-[#141726]">Stream</h1>
+
+      <div class="flex items-center gap-3">
+        <!-- Star / Favorites Button -->
+        <button id="open-favorites-btn" type="button" title="Saved Streams" class="w-11 h-11 rounded-full bg-white border border-[#EBECEF] shadow-xs flex items-center justify-center text-[#141726] active:scale-95 transition-transform">
+          <svg class="w-5 h-5 fill-current" viewBox="0 0 24 24">
+            <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+          </svg>
+        </button>
+
+        <!-- History Button -->
+        <button id="open-history-btn" type="button" title="Recent Streams" class="w-11 h-11 rounded-full bg-white border border-[#EBECEF] shadow-xs flex items-center justify-center text-[#141726] active:scale-95 transition-transform">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3.05 11A9 9 0 0112 3v0"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Input Fields Stack (Exact Layout & Icons from Screenshot) -->
+    <form id="stream-form" class="space-y-3.5" onsubmit="return false;">
+
+      <!-- 1. Enter stream URL -->
+      <div class="flex items-center bg-white border border-[#EBECEF] rounded-2xl px-4 h-[54px] focus-within:border-indigoBtn transition-colors">
+        <span class="text-gray-500 pr-3.5 border-r border-gray-200 flex items-center shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
+          </svg>
+        </span>
+        <input
+          id="input-url"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Enter stream URL"
+          class="w-full pl-3.5 text-[15px] text-gray-800 placeholder-gray-400 bg-transparent focus:outline-none"
+        />
+        <button id="clear-url-btn" type="button" class="hidden text-gray-400 hover:text-gray-600 pl-2 text-sm font-medium">✕</button>
+      </div>
+
+      <!-- 2. Cookies (optional) -->
+      <div class="flex items-center bg-white border border-[#EBECEF] rounded-2xl px-4 h-[54px] focus-within:border-indigoBtn transition-colors">
+        <span class="text-gray-500 pr-3.5 border-r border-gray-200 flex items-center shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3a9 9 0 109 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 01-4.4 2.26 5.403 5.403 0 01-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/>
+            <circle cx="8.5" cy="10.5" r="1" fill="currentColor"/>
+            <circle cx="11.5" cy="15.5" r="1" fill="currentColor"/>
+            <circle cx="15.5" cy="14.5" r="1" fill="currentColor"/>
+          </svg>
+        </span>
+        <input
+          id="input-cookie"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Cookies (optional)"
+          class="w-full pl-3.5 text-[15px] text-gray-800 placeholder-gray-400 bg-transparent focus:outline-none"
+        />
+      </div>
+
+      <!-- 3. Origin -->
+      <div class="flex items-center bg-white border border-[#EBECEF] rounded-2xl px-4 h-[54px] focus-within:border-indigoBtn transition-colors">
+        <span class="text-gray-500 pr-3.5 border-r border-gray-200 flex items-center shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <circle cx="12" cy="11" r="2"/>
+          </svg>
+        </span>
+        <input
+          id="input-origin"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Origin"
+          class="w-full pl-3.5 text-[15px] text-gray-800 placeholder-gray-400 bg-transparent focus:outline-none"
+        />
+      </div>
+
+      <!-- 4. Referer -->
+      <div class="flex items-center bg-white border border-[#EBECEF] rounded-2xl px-4 h-[54px] focus-within:border-indigoBtn transition-colors">
+        <span class="text-gray-500 pr-3.5 border-r border-gray-200 flex items-center shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <path stroke-linecap="round" d="M7 9h6M7 13h4"/>
+            <path stroke-linecap="round" stroke-linejoin="round" d="M16 14l2-2 2 2"/>
+          </svg>
+        </span>
+        <input
+          id="input-referer"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Referer"
+          class="w-full pl-3.5 text-[15px] text-gray-800 placeholder-gray-400 bg-transparent focus:outline-none"
+        />
+      </div>
+
+      <!-- 5. DRM License URL / ClearKey Pairs -->
+      <div class="flex items-center bg-white border border-[#EBECEF] rounded-2xl px-4 h-[54px] focus-within:border-indigoBtn transition-colors">
+        <span class="text-gray-500 pr-3.5 border-r border-gray-200 flex items-center shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/>
+          </svg>
+        </span>
+        <input
+          id="input-license"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="DRM License URL or kid:key"
+          class="w-full pl-3.5 text-[15px] text-gray-800 placeholder-gray-400 bg-transparent focus:outline-none"
+        />
+      </div>
+
+      <!-- 6. DRM Scheme Label + Select -->
+      <div class="pt-1">
+        <label for="select-drm" class="block text-[13px] font-semibold text-indigoBtn mb-1.5 px-1">DRM Scheme</label>
+        <div class="relative flex items-center bg-white border border-[#EBECEF] rounded-2xl px-4 h-[54px] focus-within:border-indigoBtn transition-colors">
+          <span class="text-gray-500 pr-3.5 border-r border-gray-200 flex items-center shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+              <rect x="5" y="11" width="14" height="10" rx="2"/>
+              <path stroke-linecap="round" d="M8 11V7a4 4 0 018 0v4"/>
+              <circle cx="12" cy="16" r="1" fill="currentColor"/>
+            </svg>
+          </span>
+          <select id="select-drm" class="clean-select w-full pl-3.5 pr-8 text-[15px] text-gray-700 bg-transparent focus:outline-none cursor-pointer">
+            <option value="none">Select DRM Scheme (Auto / None)</option>
+            <option value="clearkey">ClearKey (Single / Multi-Key)</option>
+            <option value="widevine">Widevine</option>
+            <option value="playready">PlayReady</option>
+          </select>
+          <span class="pointer-events-none absolute right-4 text-gray-500">
+            <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+              <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
+            </svg>
+          </span>
+        </div>
+      </div>
+
+      <!-- 7. User Agent Label + Select -->
+      <div class="pt-1">
+        <label for="select-ua" class="block text-[13px] font-semibold text-indigoBtn mb-1.5 px-1">User Agent</label>
+        <div class="relative flex items-center bg-white border border-[#EBECEF] rounded-2xl px-4 h-[54px] focus-within:border-indigoBtn transition-colors">
+          <span class="text-gray-500 pr-3.5 border-r border-gray-200 flex items-center shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 11h16M6 11l1.5-5h9L18 11M7 15a2 2 0 104 0 2 2 0 00-4 0zm6 0a2 2 0 104 0 2 2 0 00-4 0zm-2 0h2"/>
+            </svg>
+          </span>
+          <select id="select-ua" class="clean-select w-full pl-3.5 pr-8 text-[15px] text-gray-700 bg-transparent focus:outline-none cursor-pointer">
+            <option value="">Select User Agent (Default)</option>
+            <option value="ExoPlayerLib/2.19.1 (Linux; Android 13) ExoPlayerLib/2.19.1">ExoPlayer (Android TV)</option>
+            <option value="Dalvik/2.1.0 (Linux; U; Android 12; Pixel 6 Build/SD1A.210817.036)">Dalvik / Android Mobile</option>
+            <option value="VLC/3.0.20 LibVLC/3.0.20">VLC Media Player</option>
+            <option value="AppleCoreMedia/1.0.0.21A329 (iPhone; U; CPU OS 17_0 like Mac OS X)">AppleCoreMedia (iOS / Safari)</option>
+            <option value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36">Chrome Desktop</option>
+            <option value="custom">Custom User-Agent...</option>
+          </select>
+          <span class="pointer-events-none absolute right-4 text-gray-500">
+            <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+              <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/>
+            </svg>
+          </span>
+        </div>
+
+        <!-- Custom User Agent Input (Hidden unless Custom is selected) -->
+        <input
+          id="input-custom-ua"
+          type="text"
+          placeholder="Enter custom User-Agent string"
+          class="hidden mt-2.5 w-full bg-white border border-[#EBECEF] rounded-2xl px-4 h-[48px] text-[14px] text-gray-800 placeholder-gray-400 focus:outline-none focus:border-indigoBtn"
+        />
+      </div>
+
+    </form>
+
+    <!-- Floating Action Play Button (Bottom-Right Indigo Circle) -->
+    <div class="fixed bottom-8 right-6 sm:right-[calc(50%-230px)] z-30">
+      <button
+        id="fab-play-btn"
+        type="button"
+        title="Play Stream"
+        class="w-[62px] h-[62px] rounded-full bg-indigoBtn hover:bg-indigoHover active:scale-95 text-white shadow-[0_8px_24px_rgba(79,70,229,0.42)] flex items-center justify-center transition-transform"
+      >
+        <span class="w-7 h-7 rounded-full bg-white text-indigoBtn flex items-center justify-center">
+          <svg class="w-3.5 h-3.5 ml-0.5 fill-current" viewBox="0 0 24 24">
+            <path d="M8 5v14l11-7z"/>
+          </svg>
+        </span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- SCREEN 2: FULL-SCREEN VIDEO PLAYER VIEW (MATCHING 1000124788.JPG)     -->
+  <!-- ===================================================================== -->
+  <div id="player-view" class="hidden fixed inset-0 z-50 bg-black select-none overflow-hidden">
+
+    <!-- Hardware-Accelerated Video Element -->
+    <video
+      id="video-el"
+      class="w-full h-full fit-contain bg-black"
+      playsinline
+      webkit-playsinline
+      preload="auto"
+    ></video>
+
+    <!-- Lightweight Buffering Spinner (No backdrop-blur for smooth 60fps) -->
+    <div id="spinner-overlay" class="hidden absolute inset-0 flex items-center justify-center pointer-events-none z-20">
+      <div class="w-12 h-12 rounded-full border-[3.5px] border-white/25 border-t-white animate-spin"></div>
+    </div>
+
+    <!-- Error Overlay (Shown only on playback failure) -->
+    <div id="player-error-overlay" class="hidden absolute inset-0 bg-black/85 flex flex-col items-center justify-center p-6 text-center z-40">
+      <div class="max-w-md space-y-3">
+        <div class="w-12 h-12 rounded-full bg-red-500/20 text-red-400 mx-auto flex items-center justify-center">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
+          </svg>
+        </div>
+        <h3 id="player-error-title" class="text-white font-semibold text-base">Stream Playback Error</h3>
+        <p id="player-error-desc" class="text-gray-300 text-xs leading-relaxed break-words"></p>
+        <div class="pt-2 flex items-center justify-center gap-3">
+          <button id="error-back-btn" type="button" class="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-medium">
+            Back
+          </button>
+          <button id="error-retry-btn" type="button" class="px-5 py-2 rounded-full bg-indigoBtn hover:bg-indigoHover text-white text-xs font-semibold">
+            Retry Stream
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tap Gesture Catcher (Single tap toggles HUD, Double tap left/right seeks -10s/+10s) -->
+    <div id="gesture-surface" class="absolute inset-0 z-10"></div>
+
+    <!-- HUD OVERLAY (Top Bar + Center 3 Buttons + Bottom Scrubber & Icons) -->
+    <div id="player-hud" class="hud-layer absolute inset-0 z-20 pointer-events-none flex flex-col justify-between">
+
+      <!-- Top Bar (Matching 1000124788.jpg) -->
+      <div class="pointer-events-auto bg-gradient-to-b from-black/75 to-transparent px-4 sm:px-6 pt-4 pb-6 flex items-center justify-between">
+        <!-- Left: Back Chevron + "Video Player" -->
+        <div class="flex items-center gap-3 min-w-0">
+          <button id="player-back-btn" type="button" title="Back" class="p-2 -ml-2 rounded-full text-white hover:bg-white/10 active:scale-95 transition">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
+            </svg>
+          </button>
+          <span id="player-title" class="text-white text-[17px] font-medium truncate">Video Player</span>
+        </div>
+
+        <!-- Right Icons: Star (Favorite), Speedometer (1x), Quality Hexagon, 3-Dots Menu -->
+        <div class="flex items-center gap-2 sm:gap-3.5 text-white shrink-0">
+          <!-- Favorite Star -->
+          <button id="player-fav-btn" type="button" title="Favorite Stream" class="p-2 rounded-full hover:bg-white/10 active:scale-95 transition">
+            <svg id="player-fav-icon" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+            </svg>
+          </button>
+
+          <!-- Playback Speed Gauge Icon -->
+          <button id="player-speed-btn" type="button" title="Playback Speed" class="px-2 py-1.5 rounded-full hover:bg-white/10 active:scale-95 transition flex items-center gap-1">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 14l3-3m6 1a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            </svg>
+            <span id="player-speed-label" class="text-xs font-semibold">1x</span>
+          </button>
+
+          <!-- Quality / Track Hexagon Icon -->
+          <button id="player-tracks-btn" type="button" title="Video Quality & Audio Tracks" class="p-2 rounded-full hover:bg-white/10 active:scale-95 transition">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 2l8.5 5v10L12 22l-8.5-5V7L12 2z"/>
+              <circle cx="12" cy="12" r="2.5"/>
+            </svg>
+          </button>
+
+          <!-- Three-Dots Options Menu -->
+          <button id="player-more-btn" type="button" title="More Options" class="p-2 -mr-2 rounded-full hover:bg-white/10 active:scale-95 transition">
+            <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+              <circle cx="12" cy="5" r="1.8"/>
+              <circle cx="12" cy="12" r="1.8"/>
+              <circle cx="12" cy="19" r="1.8"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Center Controls: Rewind 10s | Large Play/Pause | Forward 10s (Matching 1000124788.jpg) -->
+      <div class="pointer-events-auto flex items-center justify-center gap-8 sm:gap-12">
+        <!-- Rewind 10s -->
+        <button id="seek-back-btn" type="button" title="Rewind 10s" class="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-black/45 hover:bg-black/65 active:scale-90 text-white flex items-center justify-center transition-transform">
+          <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12.5 8V4L6 9l6.5 5v-4c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6"/>
+            <text x="9.2" y="17.5" fill="currentColor" stroke="none" font-size="6.5" font-weight="700" font-family="Inter, sans-serif">10</text>
+          </svg>
+        </button>
+
+        <!-- Center Large Play / Pause Circle -->
+        <button id="center-play-btn" type="button" title="Play / Pause" class="w-18 h-18 sm:w-20 sm:h-20 rounded-full bg-black/45 hover:bg-black/65 active:scale-90 text-white flex items-center justify-center transition-transform">
+          <!-- Pause Icon (default when playing) -->
+          <svg id="center-pause-icon" class="w-9 h-9 fill-current" viewBox="0 0 24 24">
+            <rect x="6" y="5" width="4" height="14" rx="1"/>
+            <rect x="14" y="5" width="4" height="14" rx="1"/>
+          </svg>
+          <!-- Play Icon -->
+          <svg id="center-play-icon" class="w-9 h-9 ml-1 fill-current hidden" viewBox="0 0 24 24">
+            <path d="M8 5v14l11-7z"/>
+          </svg>
+        </button>
+
+        <!-- Forward 10s -->
+        <button id="seek-fwd-btn" type="button" title="Forward 10s" class="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-black/45 hover:bg-black/65 active:scale-90 text-white flex items-center justify-center transition-transform">
+          <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M11.5 8V4L18 9l-6.5 5v-4c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6"/>
+            <text x="8.8" y="17.5" fill="currentColor" stroke="none" font-size="6.5" font-weight="700" font-family="Inter, sans-serif">10</text>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Bottom Bar: White Progress Scrubber + Timestamp & Right Icons (Matching 1000124788.jpg) -->
+      <div class="pointer-events-auto bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 sm:px-6 pt-6 pb-4 space-y-2">
+
+        <!-- White Scrubber Line -->
+        <div class="w-full flex items-center">
+          <input id="progress-scrubber" class="scrubber" type="range" min="0" max="1000" value="0" step="1" />
+        </div>
+
+        <!-- Bottom Row: HH:MM:SS - HH:MM:SS on left | Volume, PiP, Aspect Fit, Fullscreen on right -->
+        <div class="flex items-center justify-between text-white gap-2">
+          <div class="flex items-center gap-2 text-xs sm:text-[13px] font-medium tracking-wide tabular-nums whitespace-nowrap shrink-0">
+            <span id="time-display">00:00:00</span>
+            <span id="live-pill" class="hidden px-1.5 py-0.5 rounded bg-red-600 text-[10px] font-bold uppercase tracking-wider">LIVE</span>
+          </div>
+
+          <div class="flex items-center gap-2.5 sm:gap-4 shrink-0">
+            <!-- Mute / Volume Button -->
+            <button id="player-mute-btn" type="button" title="Mute / Unmute" class="p-1.5 rounded-full hover:bg-white/10 transition">
+              <svg id="icon-vol-on" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14"/>
+              </svg>
+              <svg id="icon-vol-off" class="w-5 h-5 hidden text-red-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/>
+              </svg>
+            </button>
+
+            <!-- Picture-in-Picture Button -->
+            <button id="player-pip-btn" type="button" title="Picture-in-Picture" class="p-1.5 rounded-full hover:bg-white/10 transition">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                <rect x="2" y="4" width="20" height="16" rx="2"/>
+                <rect x="12" y="11" width="7" height="5" rx="1" fill="currentColor"/>
+              </svg>
+            </button>
+
+            <!-- Aspect Ratio Toggle (Fit / Fill / Cover) -->
+            <button id="player-aspect-btn" type="button" title="Aspect Ratio" class="p-1.5 rounded-full hover:bg-white/10 transition">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                <rect x="3" y="5" width="18" height="14" rx="2"/>
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 9H6v2m10 4h2v-2"/>
+              </svg>
+            </button>
+
+            <!-- Fullscreen Toggle -->
+            <button id="player-fs-btn" type="button" title="Fullscreen" class="p-1.5 rounded-full hover:bg-white/10 transition">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Track & Quality Selector Popover (Inside Player) -->
+    <div id="tracks-popover" class="hidden absolute top-16 right-4 z-40 w-64 bg-neutral-900/95 border border-white/15 rounded-2xl p-3.5 text-white text-xs shadow-2xl space-y-3">
+      <div class="flex items-center justify-between border-b border-white/10 pb-2">
+        <span class="font-semibold text-sm">Quality & Tracks</span>
+        <button id="close-tracks-popover" type="button" class="text-gray-400 hover:text-white">✕</button>
+      </div>
+      <div class="space-y-1">
+        <label class="text-gray-400 text-[11px]">Video Quality</label>
+        <select id="track-video-select" class="w-full bg-white/10 border border-white/15 rounded-xl px-2.5 py-2 text-white focus:outline-none">
+          <option value="auto" class="bg-neutral-900">Auto (ABR)</option>
+        </select>
+      </div>
+      <div class="space-y-1">
+        <label class="text-gray-400 text-[11px]">Audio Language</label>
+        <select id="track-audio-select" class="w-full bg-white/10 border border-white/15 rounded-xl px-2.5 py-2 text-white focus:outline-none">
+          <option value="" class="bg-neutral-900">Default</option>
+        </select>
+      </div>
+      <div class="space-y-1">
+        <label class="text-gray-400 text-[11px]">Subtitles / CC</label>
+        <select id="track-sub-select" class="w-full bg-white/10 border border-white/15 rounded-xl px-2.5 py-2 text-white focus:outline-none">
+          <option value="off" class="bg-neutral-900">Off</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Three-Dots Options Menu Popover (Inside Player) -->
+    <div id="more-popover" class="hidden absolute top-16 right-4 z-40 w-56 bg-neutral-900/95 border border-white/15 rounded-2xl p-2 text-white text-xs shadow-2xl">
+      <div class="px-3 py-2 border-b border-white/10 text-[11px] text-gray-400" id="more-stream-summary">
+        Engine: Auto
+      </div>
+      <button id="menu-copy-pipe-btn" type="button" class="w-full text-left px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center justify-between">
+        <span>Copy Pipe Stream URL</span>
+      </button>
+      <button id="menu-reload-btn" type="button" class="w-full text-left px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center justify-between">
+        <span>Reconnect Stream</span>
+      </button>
+      <button id="menu-low-latency-btn" type="button" class="w-full text-left px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center justify-between">
+        <span>Low-Latency Mode</span>
+        <span id="low-latency-badge" class="text-indigo-400 font-semibold">ON</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- LIGHTWEIGHT MODAL: SAVED FAVORITES & HISTORY LISTS                    -->
+  <!-- ===================================================================== -->
+  <div id="saved-modal" class="hidden fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl max-h-[75vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+        <h2 id="saved-modal-title" class="text-base font-bold text-gray-900">Saved Streams</h2>
+        <div class="flex items-center gap-2">
+          <button id="clear-saved-list-btn" type="button" class="text-xs text-red-500 font-medium px-2 py-1">Clear All</button>
+          <button id="close-saved-modal-btn" type="button" class="w-8 h-8 rounded-full bg-gray-100 text-gray-600 flex items-center justify-center">✕</button>
+        </div>
+      </div>
+      <div id="saved-modal-list" class="p-4 overflow-y-auto space-y-2.5">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- APPLICATION ENGINE & ZERO-LAG CONTROLLER                              -->
+  <!-- ===================================================================== -->
+  <script>
+    (function () {
+      'use strict';
+
+      // ---------------------------------------------------------------------
+      // State & Storage Keys
+      // ---------------------------------------------------------------------
+      const STORAGE_FAVS = 'sf_clean_favorites_v1';
+      const STORAGE_HIST = 'sf_clean_history_v1';
+
+      const app = {
+        shaka: null,
+        hls: null,
+        mpegts: null,
+        engineName: 'None',
+        currentConfig: null,
+        lowLatency: true,
+        speedOptions: [1, 1.25, 1.5, 2, 0.5],
+        speedIdx: 0,
+        fitClasses: ['fit-contain', 'fit-cover', 'fit-fill'],
+        fitIdx: 0,
+        hudTimer: null,
+        lastTapTime: 0,
+        sessionStartTime: 0
+      };
+
+      // DOM Elements
+      const setupView = document.getElementById('stream-setup-view');
+      const playerView = document.getElementById('player-view');
+      const videoEl = document.getElementById('video-el');
+      const spinnerEl = document.getElementById('spinner-overlay');
+      const errorOverlay = document.getElementById('player-error-overlay');
+      const hudEl = document.getElementById('player-hud');
+
+      const inputUrl = document.getElementById('input-url');
+      const inputCookie = document.getElementById('input-cookie');
+      const inputOrigin = document.getElementById('input-origin');
+      const inputReferer = document.getElementById('input-referer');
+      const inputLicense = document.getElementById('input-license');
+      const selectDrm = document.getElementById('select-drm');
+      const selectUa = document.getElementById('select-ua');
+      const inputCustomUa = document.getElementById('input-custom-ua');
+
+      // ---------------------------------------------------------------------
+      // Utility: Toast Notification
+      // ---------------------------------------------------------------------
+      let toastTimeout = null;
+      function showToast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.classList.remove('opacity-0');
+        clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(() => el.classList.add('opacity-0'), 2500);
+      }
+
+      // ---------------------------------------------------------------------
+      // Utility: Hex to Base64URL (Required by Shaka ClearKey)
+      // ---------------------------------------------------------------------
+      function hexToBase64Url(hex) {
+        const clean = String(hex || '').trim().replace(/-/g, '').toLowerCase();
+        if (/^[0-9a-f]{32}$/.test(clean)) {
+          const bytes = new Uint8Array(16);
+          for (let i = 0; i < 32; i += 2) {
+            bytes[i / 2] = parseInt(clean.substr(i, 2), 16);
+          }
+          let bin = '';
+          for (let i = 0; i < 16; i++) {
+            bin += String.fromCharCode(bytes[i]);
+          }
+          return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        }
+        return String(hex || '').trim().replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      }
+
+      // ---------------------------------------------------------------------
+      // Utility: Parse ClearKey Pairs ("kid1:key1,kid2:key2" or JWK JSON)
+      // ---------------------------------------------------------------------
+      function parseClearKeyLicense(raw) {
+        const map = {};
+        if (!raw) return map;
+        const str = raw.trim();
+
+        if (str.startsWith('{')) {
+          try {
+            const obj = JSON.parse(str);
+            if (Array.isArray(obj.keys)) {
+              obj.keys.forEach(k => {
+                if (k.kid && k.k) map[hexToBase64Url(k.kid)] = hexToBase64Url(k.k);
+              });
+            } else {
+              Object.entries(obj).forEach(([k, v]) => {
+                map[hexToBase64Url(k)] = hexToBase64Url(v);
+              });
+            }
+            return map;
+          } catch (_) {}
+        }
+
+        const items = str.split(/[,;]/);
+        for (let i = 0; i < items.length; i++) {
+          const idx = items[i].indexOf(':');
+          if (idx > 0) {
+            const kid = items[i].slice(0, idx).trim();
+            const key = items[i].slice(idx + 1).trim();
+            if (kid && key) {
+              map[hexToBase64Url(kid)] = hexToBase64Url(key);
+            }
+          }
+        }
+        return map;
+      }
+
+      // ---------------------------------------------------------------------
+      // Utility: Parse Pipe-Separated OTT Stream URL
+      // Preserves Akamai hdntl=~*!%2f= tokens intact by splitting on first '|'
+      // ---------------------------------------------------------------------
+      function parsePipeUrl(rawInput) {
+        const input = (rawInput || '').trim();
+        const out = {
+          url: input,
+          drmScheme: '',
+          drmLicense: '',
+          cookie: '',
+          origin: '',
+          referer: '',
+          userAgent: ''
+        };
+
+        const pipeIdx = input.indexOf('|');
+        if (pipeIdx === -1) return out;
+
+        out.url = input.slice(0, pipeIdx).trim();
+        const queryPart = input.slice(pipeIdx + 1).trim();
+        const pairs = queryPart.split('&');
+
+        for (let i = 0; i < pairs.length; i++) {
+          const eq = pairs[i].indexOf('=');
+          if (eq === -1) continue;
+          const k = pairs[i].slice(0, eq).trim().toLowerCase();
+          let v = pairs[i].slice(eq + 1).trim();
+          try { v = decodeURIComponent(v); } catch (_) {}
+
+          if (k === 'drmscheme' || k === 'licensetype') out.drmScheme = v.toLowerCase();
+          else if (k === 'drmlicense' || k === 'licensekey' || k === 'licenseurl') out.drmLicense = v;
+          else if (k === 'cookie') out.cookie = v;
+          else if (k === 'origin') out.origin = v;
+          else if (k === 'referer' || k === 'referrer') out.referer = v;
+          else if (k === 'user-agent' || k === 'useragent') out.userAgent = v;
+        }
+        return out;
+      }
+
+      // Auto-populate form fields when user pastes a pipe-formatted URL
+      inputUrl.addEventListener('input', () => {
+        const val = inputUrl.value;
+        document.getElementById('clear-url-btn').classList.toggle('hidden', !val);
+        const parsed = parsePipeUrl(val);
+        if (parsed.drmScheme) selectDrm.value = parsed.drmScheme;
+        if (parsed.drmLicense) inputLicense.value = parsed.drmLicense;
+        if (parsed.cookie) inputCookie.value = parsed.cookie;
+        if (parsed.origin) inputOrigin.value = parsed.origin;
+        if (parsed.referer) inputReferer.value = parsed.referer;
+        if (parsed.userAgent) {
+          const presetMatch = Array.from(selectUa.options).find(o => o.value === parsed.userAgent);
+          if (presetMatch) {
+            selectUa.value = parsed.userAgent;
+            inputCustomUa.classList.add('hidden');
+          } else {
+            selectUa.value = 'custom';
+            inputCustomUa.value = parsed.userAgent;
+            inputCustomUa.classList.remove('hidden');
+          }
+        }
+      });
+
+      document.getElementById('clear-url-btn').addEventListener('click', () => {
+        inputUrl.value = '';
+        document.getElementById('clear-url-btn').classList.add('hidden');
+        inputUrl.focus();
+      });
+
+      selectUa.addEventListener('change', () => {
+        if (selectUa.value === 'custom') {
+          inputCustomUa.classList.remove('hidden');
+          inputCustomUa.focus();
+        } else {
+          inputCustomUa.classList.add('hidden');
+        }
+      });
+
+      // ---------------------------------------------------------------------
+      // Strict Engine Cleanup (Prevents Memory Leaks & UI Lag)
+      // ---------------------------------------------------------------------
+      async function destroyActivePlayer() {
+        clearTimeout(app.hudTimer);
+        if (app.shaka) {
+          try { await app.shaka.destroy(); } catch (_) {}
+          app.shaka = null;
+        }
+        if (app.hls) {
+          try { app.hls.destroy(); } catch (_) {}
+          app.hls = null;
+        }
+        if (app.mpegts) {
+          try {
+            app.mpegts.pause();
+            app.mpegts.unload();
+            app.mpegts.detachMediaElement();
+            app.mpegts.destroy();
+          } catch (_) {}
+          app.mpegts = null;
+        }
+        videoEl.pause();
+        videoEl.removeAttribute('src');
+        videoEl.load();
+        app.engineName = 'None';
+      }
+
+      // ---------------------------------------------------------------------
+      // Build Config from Form & Launch Full-Screen Player
+      // ---------------------------------------------------------------------
+      function gatherFormConfig() {
+        const rawUrl = inputUrl.value.trim();
+        const parsed = parsePipeUrl(rawUrl);
+        const uaVal = selectUa.value === 'custom' ? inputCustomUa.value.trim() : selectUa.value;
+
+        return {
+          rawUrl: rawUrl,
+          url: parsed.url,
+          title: parsed.url.split('/').pop().split('?')[0] || 'Video Player',
+          drmScheme: selectDrm.value !== 'none' ? selectDrm.value : (parsed.drmScheme || 'none'),
+          drmLicense: inputLicense.value.trim() || parsed.drmLicense || '',
+          cookie: inputCookie.value.trim() || parsed.cookie || '',
+          origin: inputOrigin.value.trim() || parsed.origin || '',
+          referer: inputReferer.value.trim() || parsed.referer || '',
+          userAgent: uaVal || parsed.userAgent || ''
+        };
+      }
+
+      function buildPipeString(cfg) {
+        if (!cfg || !cfg.url) return '';
+        const params = [];
+        if (cfg.drmScheme && cfg.drmScheme !== 'none') params.push(`drmScheme=${cfg.drmScheme}`);
+        if (cfg.drmLicense) params.push(`drmLicense=${cfg.drmLicense}`);
+        if (cfg.userAgent) params.push(`User-Agent=${encodeURIComponent(cfg.userAgent)}`);
+        if (cfg.referer) params.push(`Referer=${encodeURIComponent(cfg.referer)}`);
+        if (cfg.origin) params.push(`Origin=${encodeURIComponent(cfg.origin)}`);
+        if (cfg.cookie) params.push(`Cookie=${encodeURIComponent(cfg.cookie)}`);
+        return params.length ? `${cfg.url}|${params.join('&')}` : cfg.url;
+      }
+
+      async function launchStream(cfg) {
+        if (!cfg || !cfg.url) {
+          showToast('Please enter a stream URL');
+          return;
+        }
+
+        app.currentConfig = cfg;
+        app.sessionStartTime = Date.now();
+        saveToHistory(cfg);
+
+        // Switch screens immediately
+        setupView.classList.add('hidden');
+        playerView.classList.remove('hidden');
+        errorOverlay.classList.add('hidden');
+        spinnerEl.classList.remove('hidden');
+        document.getElementById('player-title').textContent = 'Video Player';
+        updateFavoriteIconState();
+        showHud();
+
+        await destroyActivePlayer();
+        resetTrackMenus();
+
+        const lowerUrl = cfg.url.toLowerCase().split('?')[0];
+        const isDash = lowerUrl.includes('.mpd') || lowerUrl.includes('/manifest');
+        const isHls = lowerUrl.includes('.m3u8');
+        const isTs = lowerUrl.endsWith('.ts') || lowerUrl.endsWith('.flv');
+        const hasDrm = cfg.drmScheme && cfg.drmScheme !== 'none';
+
+        try {
+          if (hasDrm || isDash) {
+            await startShakaPlayer(cfg);
+          } else if (isHls && typeof Hls !== 'undefined' && Hls.isSupported()) {
+            await startHlsPlayer(cfg);
+          } else if (isTs && typeof mpegts !== 'undefined' && mpegts.isSupported()) {
+            await startMpegTsPlayer(cfg);
+          } else {
+            await startNativePlayer(cfg);
+          }
+        } catch (err) {
+          spinnerEl.classList.add('hidden');
+          showPlayerError(err);
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // Engine 1: Shaka Player (DASH, HLS, Widevine, PlayReady, ClearKey)
+      // ---------------------------------------------------------------------
+      async function startShakaPlayer(cfg, forceNoCredentials = false) {
+        shaka.polyfill.installAll();
+        if (!shaka.Player.isBrowserSupported()) {
+          throw new Error('Browser does not support Encrypted Media Extensions / Shaka Player.');
+        }
+
+        const player = new shaka.Player();
+        await player.attach(videoEl);
+        app.shaka = player;
+        app.engineName = 'Shaka DRM';
+
+        const drmConfig = { servers: {}, clearKeys: {} };
+
+        if (cfg.drmScheme === 'clearkey') {
+          const keys = parseClearKeyLicense(cfg.drmLicense);
+          if (Object.keys(keys).length === 0) {
+            throw new Error('ClearKey selected, but no valid kid:key pairs were provided.');
+          }
+          drmConfig.servers = {};
+          drmConfig.clearKeys = keys;
+        } else if (cfg.drmScheme === 'widevine') {
+          if (!cfg.drmLicense) throw new Error('Widevine requires a License Server URL.');
+          drmConfig.servers['com.widevine.alpha'] = cfg.drmLicense;
+        } else if (cfg.drmScheme === 'playready') {
+          if (!cfg.drmLicense) throw new Error('PlayReady requires a License Server URL.');
+          drmConfig.servers['com.microsoft.playready'] = cfg.drmLicense;
+        }
+
+        player.configure({
+          drm: drmConfig,
+          manifest: {
+            dash: {
+              ignoreMinBufferTime: true,
+              ignoreSuggestedPresentationDelay: true,
+              autoCorrectDrift: true
+            }
+          },
+          streaming: {
+            bufferingGoal: app.lowLatency ? 10 : 25,
+            rebufferingGoal: 2,
+            lowLatencyMode: app.lowLatency,
+            ignoreTextStreamFailures: true,
+            alwaysStreamText: false,
+            retryParameters: { maxAttempts: 4, baseDelay: 500, backoffFactor: 1.5 }
+          }
+        });
+
+        // Never attach forbidden browser headers (User-Agent/Referer/Origin/Cookie) via XHR
+        // Only enable cross-site credentials when explicitly requested AND not falling back
+        if (cfg.cookie && !forceNoCredentials) {
+          player.getNetworkingEngine().registerRequestFilter((type, request) => {
+            request.allowCrossSiteCredentials = true;
+          });
+        }
+
+        let fatalHandled = false;
+        player.addEventListener('buffering', (e) => {
+          spinnerEl.classList.toggle('hidden', !e.buffering);
+        });
+
+        player.addEventListener('error', (e) => {
+          if (fatalHandled) return;
+          const detail = e.detail;
+          if (detail && detail.severity === shaka.util.Error.Severity.RECOVERABLE) return;
+          fatalHandled = true;
+          spinnerEl.classList.add('hidden');
+          showPlayerError(detail);
+        });
+
+        try {
+          await player.load(cfg.url);
+        } catch (loadErr) {
+          // If cross-site credentials failed against a wildcard CORS CDN, retry cleanly without credentials
+          if (cfg.cookie && !forceNoCredentials) {
+            await destroyActivePlayer();
+            return startShakaPlayer(cfg, true);
+          }
+          throw loadErr;
+        }
+
+        spinnerEl.classList.add('hidden');
+        populateShakaTracks(player);
+        updateMoreSummary();
+        videoEl.play().catch(() => {});
+      }
+
+      // ---------------------------------------------------------------------
+      // Engine 2: HLS.js (Low-Latency M3U8)
+      // ---------------------------------------------------------------------
+      // Error Display Helper (Human-Readable Shaka & Network Decoder)
+      // ---------------------------------------------------------------------
+      function showPlayerError(err) {
+        const code = err?.code || '';
+        const rawMsg = err?.message || (code ? `Shaka Error ${code}` : String(err));
+        let reason = '';
+
+        if (window.location.protocol === 'https:' && app.currentConfig?.url?.startsWith('http://')) {
+          reason = 'Mixed-content HTTP stream blocked on HTTPS page.';
+        } else if (code === 1001 || code === 1002 || rawMsg.includes('1001') || rawMsg.includes('1002')) {
+          const httpStatus = err?.data?.[1];
+          if (httpStatus === 403 || httpStatus === 401) {
+            reason = `HTTP ${httpStatus} — Stream token (hdntl/hmac) expired or geo/IP restricted.`;
+          } else if (httpStatus === 404) {
+            reason = 'HTTP 404 — Stream manifest not found or offline.';
+          } else {
+            reason = 'Network / CORS blocked by CDN or browser (works in WebView/Acode without browser CORS).';
+          }
+        } else if (String(code).startsWith('3')) {
+          reason = 'Media decode or unsupported codec (e.g., HEVC/H.265 not supported in this browser).';
+        } else if (String(code).startsWith('4')) {
+          reason = 'Invalid or unreachable DASH/HLS manifest format.';
+        } else if (String(code).startsWith('6')) {
+          reason = 'DRM decryption failed — verify ClearKey KID:KEY pairs or Widevine license URL.';
+        }
+
+        document.getElementById('player-error-title').textContent = code ? `Playback Error (${code})` : 'Stream Playback Error';
+        document.getElementById('player-error-desc').textContent = reason || rawMsg;
+        errorOverlay.classList.remove('hidden');
+      }
+
+      // ---------------------------------------------------------------------
+      // Track Menus (Quality, Audio, Subtitles)
+      // ---------------------------------------------------------------------
+      function resetTrackMenus() {
+        document.getElementById('track-video-select').innerHTML = '<option value="auto" class="bg-neutral-900">Auto (ABR)</option>';
+        document.getElementById('track-audio-select').innerHTML = '<option value="" class="bg-neutral-900">Default</option>';
+        document.getElementById('track-sub-select').innerHTML = '<option value="off" class="bg-neutral-900">Off</option>';
+      }
+
+      function populateShakaTracks(player) {
+        const vSel = document.getElementById('track-video-select');
+        const aSel = document.getElementById('track-audio-select');
+        const sSel = document.getElementById('track-sub-select');
+
+        const variants = player.getVariantTracks();
+        const byHeight = new Map();
+        variants.forEach(v => {
+          if (v.height && (!byHeight.has(v.height) || v.bandwidth > byHeight.get(v.height).bandwidth)) {
+            byHeight.set(v.height, v);
+          }
+        });
+        Array.from(byHeight.values()).sort((a, b) => b.height - a.height).forEach(v => {
+          const opt = document.createElement('option');
+          opt.value = v.id;
+          opt.className = 'bg-neutral-900';
+          opt.textContent = `${v.height}p (${(v.bandwidth / 1e6).toFixed(1)} Mbps)`;
+          vSel.appendChild(opt);
+        });
+
+        const langs = player.getAudioLanguagesAndRoles();
+        if (langs.length) {
+          aSel.innerHTML = '';
+          langs.forEach(l => {
+            const opt = document.createElement('option');
+            opt.value = JSON.stringify(l);
+            opt.className = 'bg-neutral-900';
+            opt.textContent = l.language.toUpperCase() + (l.role ? ` (${l.role})` : '');
+            aSel.appendChild(opt);
+          });
+        }
+
+        const subs = player.getTextLanguagesAndRoles();
+        subs.forEach(s => {
+          const opt = document.createElement('option');
+          opt.value = JSON.stringify(s);
+          opt.className = 'bg-neutral-900';
+          opt.textContent = s.language.toUpperCase();
+          sSel.appendChild(opt);
+        });
+      }
+
+      function populateHlsTracks(hls) {
+        const vSel = document.getElementById('track-video-select');
+        const aSel = document.getElementById('track-audio-select');
+        const sSel = document.getElementById('track-sub-select');
+
+        (hls.levels || []).forEach((lvl, idx) => {
+          const opt = document.createElement('option');
+          opt.value = idx;
+          opt.className = 'bg-neutral-900';
+          opt.textContent = lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`;
+          vSel.appendChild(opt);
+        });
+
+        if (hls.audioTracks?.length) {
+          aSel.innerHTML = '';
+          hls.audioTracks.forEach((t, idx) => {
+            const opt = document.createElement('option');
+            opt.value = idx;
+            opt.className = 'bg-neutral-900';
+            opt.textContent = t.name || t.lang || `Audio ${idx + 1}`;
+            aSel.appendChild(opt);
+          });
+        }
+
+        (hls.subtitleTracks || []).forEach((s, idx) => {
+          const opt = document.createElement('option');
+          opt.value = idx;
+          opt.className = 'bg-neutral-900';
+          opt.textContent = s.name || s.lang || `Sub ${idx + 1}`;
+          sSel.appendChild(opt);
+        });
+      }
+
+      function updateMoreSummary() {
+        const drm = app.currentConfig?.drmScheme && app.currentConfig.drmScheme !== 'none'
+          ? app.currentConfig.drmScheme.toUpperCase()
+          : 'None';
+        document.getElementById('more-stream-summary').textContent = `Engine: ${app.engineName} • DRM: ${drm}`;
+      }
+
+      // ---------------------------------------------------------------------
+      // Player HUD & Gesture Controls
+      // ---------------------------------------------------------------------
+      function showHud() {
+        hudEl.classList.remove('hud-hidden');
+        clearTimeout(app.hudTimer);
+        if (!videoEl.paused) {
+          app.hudTimer = setTimeout(() => {
+            if (!videoEl.paused) {
+              hudEl.classList.add('hud-hidden');
+              document.getElementById('tracks-popover').classList.add('hidden');
+              document.getElementById('more-popover').classList.add('hidden');
+            }
+          }, 3200);
+        }
+      }
+
+      function toggleHud() {
+        if (hudEl.classList.contains('hud-hidden')) {
+          showHud();
+        } else {
+          hudEl.classList.add('hud-hidden');
+          document.getElementById('tracks-popover').classList.add('hidden');
+          document.getElementById('more-popover').classList.add('hidden');
+        }
+      }
+
+      document.getElementById('gesture-surface').addEventListener('click', (e) => {
+        const now = Date.now();
+        if (now - app.lastTapTime < 280) {
+          // Double tap left/right seek -10s / +10s
+          const half = window.innerWidth / 2;
+          seekRelative(e.clientX < half ? -10 : 10);
+          app.lastTapTime = 0;
+        } else {
+          app.lastTapTime = now;
+          toggleHud();
+        }
+      });
+
+      function seekRelative(delta) {
+        if (app.shaka && app.shaka.isLive()) {
+          const range = app.shaka.seekRange();
+          if (range && range.end > range.start) {
+            videoEl.currentTime = Math.max(range.start, Math.min(range.end, videoEl.currentTime + delta));
+          }
+        } else if (isFinite(videoEl.duration) && videoEl.duration > 0 && videoEl.duration < 360000) {
+          videoEl.currentTime = Math.max(0, Math.min(videoEl.duration, videoEl.currentTime + delta));
+        } else if (videoEl.seekable && videoEl.seekable.length > 0) {
+          const start = videoEl.seekable.start(0);
+          const end = videoEl.seekable.end(videoEl.seekable.length - 1);
+          videoEl.currentTime = Math.max(start, Math.min(end, videoEl.currentTime + delta));
+        }
+        showHud();
+      }
+
+      // Center Play/Pause & +/- 10s
+      // Timestamp & Scrubber Update (Clean HH:MM:SS, fixes Unix Epoch & 32-bit overflow)
+      function formatHMS(sec) {
+        if (!isFinite(sec) || isNaN(sec) || sec < 0 || sec >= 360000) return '00:00:00';
+        const total = Math.floor(sec);
+        const h = Math.floor(total / 3600);
+        const m = Math.floor((total % 3600) / 60);
+        const s = total % 60;
+        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+      }
+
+      const scrubber = document.getElementById('progress-scrubber');
+      let isScrubbing = false;
+
+      scrubber.addEventListener('pointerdown', () => { isScrubbing = true; });
+      scrubber.addEventListener('pointerup', () => { isScrubbing = false; });
+      scrubber.addEventListener('input', () => {
+        showHud();
+        const ratio = Number(scrubber.value) / 1000;
+        if (app.shaka && app.shaka.isLive()) {
+          const range = app.shaka.seekRange();
+          if (range && range.end > range.start) {
+            videoEl.currentTime = range.start + ratio * (range.end - range.start);
+          }
+        } else if (isFinite(videoEl.duration) && videoEl.duration > 0 && videoEl.duration < 360000) {
+          videoEl.currentTime = ratio * videoEl.duration;
+        } else if (videoEl.seekable && videoEl.seekable.length > 0) {
+          const start = videoEl.seekable.start(0);
+          const end = videoEl.seekable.end(videoEl.seekable.length - 1);
+          videoEl.currentTime = start + ratio * (end - start);
+        }
+      });
+
+      function updateTimeReadout() {
+        const timeEl = document.getElementById('time-display');
+        const livePill = document.getElementById('live-pill');
+
+        const isShakaLive = app.shaka && typeof app.shaka.isLive === 'function' && app.shaka.isLive();
+        const hasHugeEpoch = videoEl.currentTime > 360000 || !isFinite(videoEl.duration) || videoEl.duration >= 360000;
+
+        if (isShakaLive || hasHugeEpoch) {
+          livePill.classList.remove('hidden');
+
+          let elapsed = 0;
+          let dvrWindow = 0;
+
+          if (app.shaka && typeof app.shaka.seekRange === 'function') {
+            const range = app.shaka.seekRange();
+            if (range && isFinite(range.start) && isFinite(range.end) && range.end > range.start) {
+              dvrWindow = range.end - range.start;
+              elapsed = Math.max(0, videoEl.currentTime - range.start);
+              if (!isScrubbing) {
+                scrubber.value = Math.min(1000, Math.max(0, Math.round((elapsed / dvrWindow) * 1000)));
+              }
+            }
+          } else if (videoEl.seekable && videoEl.seekable.length > 0) {
+            const start = videoEl.seekable.start(0);
+            const end = videoEl.seekable.end(videoEl.seekable.length - 1);
+            if (isFinite(start) && isFinite(end) && end > start) {
+              dvrWindow = end - start;
+              elapsed = Math.max(0, videoEl.currentTime - start);
+              if (!isScrubbing) {
+                scrubber.value = Math.min(1000, Math.max(0, Math.round((elapsed / dvrWindow) * 1000)));
+              }
+            }
+          }
+
+          // Fallback to clean session elapsed timer if stream has no DVR window or raw epoch
+          if (dvrWindow <= 0 || dvrWindow >= 360000) {
+            elapsed = app.sessionStartTime ? (Date.now() - app.sessionStartTime) / 1000 : 0;
+            timeEl.textContent = formatHMS(elapsed);
+            if (!isScrubbing) scrubber.value = 1000;
+          } else {
+            timeEl.textContent = `${formatHMS(elapsed)} / ${formatHMS(dvrWindow)}`;
+          }
+          return;
+        }
+
+        // Standard VOD stream with valid finite duration
+        livePill.classList.add('hidden');
+        if (isFinite(videoEl.duration) && videoEl.duration > 0) {
+          timeEl.textContent = `${formatHMS(videoEl.currentTime)} / ${formatHMS(videoEl.duration)}`;
+          if (!isScrubbing) {
+            scrubber.value = Math.round((videoEl.currentTime / videoEl.duration) * 1000);
+          }
+        } else {
+          timeEl.textContent = formatHMS(videoEl.currentTime);
+        }
+      }
+
+      videoEl.addEventListener('timeupdate', updateTimeReadout);
+
+      // Top Bar Controls: Back, Speed, Tracks, More
+      async function exitPlayerToSetup() {
+        if (document.fullscreenElement) {
+          try { await document.exitFullscreen(); } catch (_) {}
+        }
+        await destroyActivePlayer();
+        playerView.classList.add('hidden');
+        setupView.classList.remove('hidden');
+      }
+
+      document.getElementById('player-back-btn').addEventListener('click', exitPlayerToSetup);
+      document.getElementById('error-back-btn').addEventListener('click', exitPlayerToSetup);
+      document.getElementById('error-retry-btn').addEventListener('click', () => {
+        if (app.currentConfig) launchStream(app.currentConfig);
+      });
+
+      // Speed Cycle
+      document.getElementById('player-speed-btn').addEventListener('click', () => {
+        app.speedIdx = (app.speedIdx + 1) % app.speedOptions.length;
+        const rate = app.speedOptions[app.speedIdx];
+        videoEl.playbackRate = rate;
+        document.getElementById('player-speed-label').textContent = `${rate}x`;
+        showHud();
+      });
+
+      // Popovers
+      document.getElementById('player-tracks-btn').addEventListener('click', () => {
+        document.getElementById('more-popover').classList.add('hidden');
+        document.getElementById('tracks-popover').classList.toggle('hidden');
+        showHud();
+      });
+      document.getElementById('close-tracks-popover').addEventListener('click', () => {
+        document.getElementById('tracks-popover').classList.add('hidden');
+      });
+
+      document.getElementById('player-more-btn').addEventListener('click', () => {
+        document.getElementById('tracks-popover').classList.add('hidden');
+        document.getElementById('more-popover').classList.toggle('hidden');
+        showHud();
+      });
+
+      // Track Select Listeners
+      document.getElementById('track-video-select').addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (app.shaka) {
+          if (val === 'auto') {
+            app.shaka.configure({ abr: { enabled: true } });
+          } else {
+            app.shaka.configure({ abr: { enabled: false } });
+            const tr = app.shaka.getVariantTracks().find(t => String(t.id) === val);
+            if (tr) app.shaka.selectVariantTrack(tr, true);
+          }
+        } else if (app.hls) {
+          app.hls.currentLevel = val === 'auto' ? -1 : parseInt(val, 10);
+        }
+      });
+
+      document.getElementById('track-audio-select').addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (!val) return;
+        if (app.shaka) {
+          const p = JSON.parse(val);
+          app.shaka.selectAudioLanguage(p.language, p.role || '');
+        } else if (app.hls) {
+          app.hls.audioTrack = parseInt(val, 10);
+        }
+      });
+
+      document.getElementById('track-sub-select').addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (app.shaka) {
+          if (val === 'off') {
+            app.shaka.setTextTrackVisibility(false);
+          } else {
+            const p = JSON.parse(val);
+            app.shaka.selectTextLanguage(p.language, p.role || '');
+            app.shaka.setTextTrackVisibility(true);
+          }
+        } else if (app.hls) {
+          app.hls.subtitleTrack = val === 'off' ? -1 : parseInt(val, 10);
+        }
+      });
+
+      // More Menu Actions
+      document.getElementById('menu-copy-pipe-btn').addEventListener('click', () => {
+        const str = buildPipeString(app.currentConfig);
+        const ta = document.createElement('textarea');
+        ta.value = str;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); showToast('Copied stream URL'); } catch (_) {}
+        document.body.removeChild(ta);
+        document.getElementById('more-popover').classList.add('hidden');
+      });
+
+      document.getElementById('menu-reload-btn').addEventListener('click', () => {
+        document.getElementById('more-popover').classList.add('hidden');
+        if (app.currentConfig) launchStream(app.currentConfig);
+      });
+
+      document.getElementById('menu-low-latency-btn').addEventListener('click', () => {
+        app.lowLatency = !app.lowLatency;
+        document.getElementById('low-latency-badge').textContent = app.lowLatency ? 'ON' : 'OFF';
+        showToast(`Low-Latency Mode: ${app.lowLatency ? 'ON' : 'OFF'}`);
+      });
+
+      // Bottom Bar Controls: Mute, PiP, Aspect Fit, Fullscreen
+      document.getElementById('player-mute-btn').addEventListener('click', () => {
+        videoEl.muted = !videoEl.muted;
+        document.getElementById('icon-vol-on').classList.toggle('hidden', videoEl.muted);
+        document.getElementById('icon-vol-off').classList.toggle('hidden', !videoEl.muted);
+        showHud();
+      });
+
+      document.getElementById('player-pip-btn').addEventListener('click', async () => {
+        try {
+          if (document.pictureInPictureElement) await document.exitPictureInPicture();
+          else if (document.pictureInPictureEnabled) await videoEl.requestPictureInPicture();
+        } catch (_) {
+          showToast('PiP not supported on this stream');
+        }
+      });
+
+      document.getElementById('player-aspect-btn').addEventListener('click', () => {
+        videoEl.classList.remove(app.fitClasses[app.fitIdx]);
+        app.fitIdx = (app.fitIdx + 1) % app.fitClasses.length;
+        videoEl.classList.add(app.fitClasses[app.fitIdx]);
+        const labels = ['Fit', 'Fill', 'Stretch'];
+        showToast(`Aspect: ${labels[app.fitIdx]}`);
+        showHud();
+      });
+
+      document.getElementById('player-fs-btn').addEventListener('click', async () => {
+        try {
+          if (!document.fullscreenElement) await playerView.requestFullscreen();
+          else await document.exitFullscreen();
+        } catch (_) {}
+        showHud();
+      });
+
+      // ---------------------------------------------------------------------
+      // Favorites & History Storage (Star & Clock Buttons)
+      // ---------------------------------------------------------------------
+      function getStoredList(key) {
+        try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch (_) { return []; }
+      }
+      function setStoredList(key, arr) {
+        try { localStorage.setItem(key, JSON.stringify(arr.slice(0, 30))); } catch (_) {}
+      }
+
+      function saveToHistory(cfg) {
+        if (!cfg || !cfg.url) return;
+        const list = getStoredList(STORAGE_HIST).filter(item => item.url !== cfg.url);
+        list.unshift({ ...cfg, savedAt: Date.now() });
+        setStoredList(STORAGE_HIST, list);
+      }
+
+      function isCurrentFavorite() {
+        if (!app.currentConfig?.url) return false;
+        return getStoredList(STORAGE_FAVS).some(item => item.url === app.currentConfig.url);
+      }
+
+      function updateFavoriteIconState() {
+        const icon = document.getElementById('player-fav-icon');
+        if (isCurrentFavorite()) {
+          icon.setAttribute('fill', '#FACC15');
+          icon.setAttribute('stroke', '#FACC15');
+        } else {
+          icon.setAttribute('fill', 'none');
+          icon.setAttribute('stroke', 'currentColor');
+        }
+      }
+
+      document.getElementById('player-fav-btn').addEventListener('click', () => {
+        if (!app.currentConfig?.url) {
+          showToast('No active stream');
+          return;
+        }
+        let favs = getStoredList(STORAGE_FAVS);
+        if (isCurrentFavorite()) {
+          favs = favs.filter(i => i.url !== app.currentConfig.url);
+          showToast('Removed from Favorites');
+        } else {
+          favs.unshift({ ...app.currentConfig, savedAt: Date.now() });
+          showToast('Saved to Favorites');
+        }
+        setStoredList(STORAGE_FAVS, favs);
+        updateFavoriteIconState();
+        showHud();
+      });
+
+      let activeModalKey = STORAGE_FAVS;
+      function openSavedModal(key, title) {
+        activeModalKey = key;
+        document.getElementById('saved-modal-title').textContent = title;
+        const listEl = document.getElementById('saved-modal-list');
+        const items = getStoredList(key);
+
+        if (items.length === 0) {
+          listEl.innerHTML = `<p class="text-center text-gray-400 text-xs py-10">No streams saved yet.</p>`;
+        } else {
+          listEl.innerHTML = '';
+          items.forEach((item) => {
+            const row = document.createElement('div');
+            row.className = 'p-3 rounded-2xl border border-gray-100 bg-gray-50 hover:bg-indigo-50/50 cursor-pointer flex items-center justify-between gap-3';
+            row.innerHTML = `
+              <div class="min-w-0 flex-1">
+                <div class="text-xs font-semibold text-gray-900 truncate">${item.title || 'Stream'}</div>
+                <div class="text-[11px] text-gray-500 truncate mt-0.5">${item.url}</div>
+              </div>
+              <span class="px-2 py-0.5 rounded bg-indigoBtn/10 text-indigoBtn text-[10px] font-semibold uppercase shrink-0">
+                ${item.drmScheme && item.drmScheme !== 'none' ? item.drmScheme : 'STREAM'}
+              </span>
+            `;
+            row.addEventListener('click', () => {
+              document.getElementById('saved-modal').classList.add('hidden');
+              fillFormFromConfig(item);
+              launchStream(item);
+            });
+            listEl.appendChild(row);
+          });
+        }
+        document.getElementById('saved-modal').classList.remove('hidden');
+      }
+
+      function fillFormFromConfig(cfg) {
+        inputUrl.value = buildPipeString(cfg);
+        document.getElementById('clear-url-btn').classList.toggle('hidden', !inputUrl.value);
+        inputCookie.value = cfg.cookie || '';
+        inputOrigin.value = cfg.origin || '';
+        inputReferer.value = cfg.referer || '';
+        inputLicense.value = cfg.drmLicense || '';
+        selectDrm.value = cfg.drmScheme || 'none';
+        if (cfg.userAgent) {
+          const opt = Array.from(selectUa.options).find(o => o.value === cfg.userAgent);
+          if (opt) {
+            selectUa.value = cfg.userAgent;
+            inputCustomUa.classList.add('hidden');
+          } else {
+            selectUa.value = 'custom';
+            inputCustomUa.value = cfg.userAgent;
+            inputCustomUa.classList.remove('hidden');
+          }
+        } else {
+          selectUa.value = '';
+          inputCustomUa.classList.add('hidden');
+        }
+      }
+
+      document.getElementById('open-favorites-btn').addEventListener('click', () => openSavedModal(STORAGE_FAVS, 'Favorite Streams'));
+      document.getElementById('open-history-btn').addEventListener('click', () => openSavedModal(STORAGE_HIST, 'Recent History'));
+      document.getElementById('close-saved-modal-btn').addEventListener('click', () => document.getElementById('saved-modal').classList.add('hidden'));
+      document.getElementById('clear-saved-list-btn').addEventListener('click', () => {
+        setStoredList(activeModalKey, []);
+        openSavedModal(activeModalKey, document.getElementById('saved-modal-title').textContent);
+      });
+
+      // ---------------------------------------------------------------------
+      // Main Play FAB & Local File Picker
+      // ---------------------------------------------------------------------
+      // Main Play FAB & ?url= Auto-Play Query Parameter Handler
+      // ---------------------------------------------------------------------
+      document.getElementById('fab-play-btn').addEventListener('click', () => {
+        launchStream(gatherFormConfig());
+      });
+
+      inputUrl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          launchStream(gatherFormConfig());
+        }
+      });
+
+      function checkAutoPlayQueryParam() {
+        const search = window.location.search || '';
+        if (!search) return;
+
+        // Extract everything after ?url= or &url= so unencoded pipe params
+        // (e.g. ?url=https://.../manifest.mpd|drmScheme=clearkey&drmLicense=...) stay intact
+        const match = search.match(/[?&]url=([^#]*)/i);
+        if (!match || !match[1]) return;
+
+        let rawParam = match[1];
+        // Decode only if the entire URL itself was percent-encoded (starts with http%3A)
+        if (/^https?%3A/i.test(rawParam)) {
+          try { rawParam = decodeURIComponent(rawParam); } catch (_) {}
+        }
+
+        const parsed = parsePipeUrl(rawParam);
+        if (!parsed.url) return;
+
+        const cfg = {
+          rawUrl: rawParam,
+          url: parsed.url,
+          title: parsed.url.split('/').pop().split('?')[0] || 'Video Player',
+          drmScheme: parsed.drmScheme || 'none',
+          drmLicense: parsed.drmLicense || '',
+          cookie: parsed.cookie || '',
+          origin: parsed.origin || '',
+          referer: parsed.referer || '',
+          userAgent: parsed.userAgent || ''
+        };
+
+        fillFormFromConfig(cfg);
+        launchStream(cfg);
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', checkAutoPlayQueryParam);
+      } else {
+        checkAutoPlayQueryParam();
+      }
+
+    })();
+  </script>
+</body>
+</html>
